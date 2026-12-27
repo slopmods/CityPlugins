@@ -1,0 +1,60 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit ID of an older list to restore (leave empty to publish)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency: publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: list
+          fetch-depth: 0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: slopmods/PluginRequests
+          ref: main
+          path: requests
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build requests/tools/ListChecker -c Release -o tool
+      - name: Create new list
+        run: |
+          mkdir new
+          cp requests/rules/city/*.md new/
+          if [ -n "$COMMIT" ]; then
+            [[ "$COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || { echo "Invalid commit ID."; exit 1; }
+            git -C list show "$COMMIT:curated-plugins.json" > old.json
+            dotnet tool/ListChecker.dll again old.json list/curated-plugins.json new/curated-plugins.json
+          else
+            dotnet tool/ListChecker.dll build requests city list/curated-plugins.json new/curated-plugins.json
+          fi
+          if [ -f new/curated-plugins.json ]; then
+            dotnet tool/ListChecker.dll check new/curated-plugins.json
+            cp new/curated-plugins.json list/curated-plugins.json
+          fi
+        env:
+          COMMIT: ${{ inputs.commit }}
+          DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      - name: Publish
+        working-directory: list
+        run: |
+          if git diff --quiet; then echo "No changes."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add curated-plugins.json
+          git commit -m "List version $(jq .listVersion curated-plugins.json)"
+          git push
